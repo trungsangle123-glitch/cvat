@@ -1,0 +1,172 @@
+name: Deploy CVAT
+
+# Manual deploy of the `cvat` branch to http://129.221.131.93:8080 (GitHub Actions -> SSH -> docker compose).
+# Required repository secrets: SSH_HOST, SSH_USER, SSH_PRIVATE_KEY
+# Optional repository secret: SSH_PORT (default 22)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref to deploy (branch, tag or commit SHA)
+        required: true
+        default: cvat
+      deploy_path:
+        description: CVAT checkout on the server
+        required: true
+        default: /opt/cvat
+      rebuild:
+        description: Rebuild cvat_server + cvat_ui images on the server
+        type: boolean
+        default: true
+      prune:
+        description: Remove dangling Docker images after deploy
+        type: boolean
+        default: true
+
+concurrency:
+  group: deploy-cvat
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CVAT_URL: http://129.221.131.93:8080
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.ref }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 120
+
+    steps:
+      - name: Validate inputs
+        env:
+          REF: ${{ inputs.ref }}
+          DEPLOY_PATH: ${{ inputs.deploy_path }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            echo "::error::Invalid ref: $REF"
+            exit 1
+          fi
+          if [[ ! "$DEPLOY_PATH" =~ ^/[A-Za-z0-9._/-]+$ ]]; then
+            echo "::error::deploy_path must be an absolute path without spaces: $DEPLOY_PATH"
+            exit 1
+          fi
+
+      - name: Set up SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+
+          PORT="${SSH_PORT:-22}"
+          echo "DEPLOY_SSH_PORT=$PORT" >> "$GITHUB_ENV"
+          ssh-keyscan -p "$PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Deploy over SSH
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ env.DEPLOY_SSH_PORT }}
+          REF: ${{ inputs.ref }}
+          DEPLOY_PATH: ${{ inputs.deploy_path }}
+          REBUILD: ${{ inputs.rebuild }}
+          PRUNE: ${{ inputs.prune }}
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/id_deploy \
+              -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=yes \
+              -p "$SSH_PORT" \
+              "$SSH_USER@$SSH_HOST" \
+              "bash -s -- '$REF' '$DEPLOY_PATH' '$REBUILD' '$PRUNE'" <<'REMOTE'
+          set -euo pipefail
+
+          REF="$1"
+          DEPLOY_PATH="$2"
+          REBUILD="$3"
+          PRUNE="$4"
+
+          # Same stack the server was set up with (see cvat-migration/setup-vm.sh).
+          COMPOSE=(docker compose
+            -f docker-compose.yml
+            -f docker-compose.dev.yml
+            -f components/serverless/docker-compose.serverless.yml
+            -f docker-compose.serverless.override.yml
+            -f docker-compose.tunnel.yml)
+
+          if [ ! -d "$DEPLOY_PATH/.git" ]; then
+            echo "ERROR: $DEPLOY_PATH is not a git checkout" >&2
+            exit 1
+          fi
+          cd "$DEPLOY_PATH"
+
+          echo "== Fetching $REF from origin"
+          git fetch --prune origin
+          git fetch --prune origin --tags
+
+          if TARGET=$(git rev-parse --verify --quiet "origin/$REF^{commit}"); then
+            :
+          elif TARGET=$(git rev-parse --verify --quiet "$REF^{commit}"); then
+            :
+          else
+            echo "ERROR: ref '$REF' not found on origin" >&2
+            exit 1
+          fi
+
+          echo "== Checking out $TARGET"
+          git checkout --force --detach "$TARGET"
+          git log -1 --format='HEAD %h %s'
+
+          if [ "$REBUILD" = "true" ]; then
+            echo "== Building cvat_server and cvat_ui (this can take a while)"
+            "${COMPOSE[@]}" build cvat_server cvat_ui
+          fi
+
+          echo "== Starting stack"
+          "${COMPOSE[@]}" up -d --remove-orphans
+
+          echo "== Waiting for CVAT to answer on localhost:8080"
+          ok=false
+          for _ in $(seq 1 72); do
+            if curl -fsS -o /dev/null --max-time 5 http://localhost:8080/api/server/about; then
+              ok=true
+              break
+            fi
+            sleep 5
+          done
+          if [ "$ok" != "true" ]; then
+            echo "ERROR: CVAT did not become healthy. Last logs:" >&2
+            "${COMPOSE[@]}" ps >&2 || true
+            "${COMPOSE[@]}" logs --tail=80 cvat_server cvat_ui >&2 || true
+            exit 1
+          fi
+
+          if [ "$PRUNE" = "true" ]; then
+            echo "== Pruning dangling images"
+            docker image prune -f >/dev/null
+          fi
+
+          echo "== Deployed $(git rev-parse --short HEAD) to http://localhost:8080"
+          REMOTE
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "### CVAT deploy"
+            echo ""
+            echo "- Ref: \`${{ inputs.ref }}\`"
+            echo "- URL: ${{ env.CVAT_URL }}"
+            echo "- Rebuild: \`${{ inputs.rebuild }}\`"
+            echo "- Result: ${{ job.status }}"
+          } >> "$GITHUB_STEP_SUMMARY"
