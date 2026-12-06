@@ -734,6 +734,7 @@ class TaskPermission(
             ("append_data_chunk", "PATCH"): Scopes.UPLOAD_DATA,
             ("append_data_chunk", "HEAD"): Scopes.UPLOAD_DATA,
             ("import_backup", "POST"): Scopes.IMPORT_BACKUP,
+            ("prelabel_review_import", "POST"): Scopes.IMPORT_ANNOTATIONS,
             ("append_backup_chunk", "PATCH"): Scopes.IMPORT_BACKUP,
             ("append_backup_chunk", "HEAD"): Scopes.IMPORT_BACKUP,
             ("initiate_backup_export", "POST"): Scopes.EXPORT_BACKUP,
@@ -1018,6 +1019,9 @@ class JobPermission(OpenPolicyAgentPermission, DownloadExportedExtension):
             ("preview", "GET"): Scopes.VIEW,
             ("validation_layout", "GET"): Scopes.VIEW_VALIDATION_LAYOUT,
             ("validation_layout", "PATCH"): Scopes.UPDATE_VALIDATION_LAYOUT,
+            ("prelabel_review_frames", "GET"): Scopes.VIEW,
+            ("prelabel_review_reviewed", "POST"): Scopes.UPDATE_ANNOTATIONS,
+            ("prelabel_review_import", "POST"): Scopes.IMPORT_ANNOTATIONS,
             ("download_dataset", "GET"): DownloadExportedExtension.Scopes.DOWNLOAD_EXPORTED_FILE,
             # deprecated API
             ("dataset_export", "GET"): Scopes.EXPORT_DATASET,

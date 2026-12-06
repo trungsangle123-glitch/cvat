@@ -5,6 +5,8 @@
 
 import React from 'react';
 import { Col, Row } from 'antd/lib/grid';
+import Text from 'antd/lib/typography/Text';
+import { CheckOutlined, CloseOutlined } from '@ant-design/icons';
 
 import {
     ActiveControl, NavigationType, ToolsBlockerState, Workspace,
@@ -49,6 +51,11 @@ interface Props {
     annotationFilters: object[];
     initialOpenGuide: boolean;
     showSearchFrameByName: boolean;
+    prelabelReview: boolean;
+    prelabelReviewPosition: number | null;
+    prelabelReviewTotal: number;
+    onExitPrelabelReview(): void;
+    onMarkPrelabelReviewed(): void;
     keyMap: KeyMap;
     jobInstance: Job;
     ranges: string;
@@ -144,9 +151,34 @@ export default function AnnotationTopBarComponent(props: Props): JSX.Element {
         switchNavigationBlocked,
         switchShowSearchPallet,
         showSearchFrameByName,
+        prelabelReview,
+        prelabelReviewPosition,
+        prelabelReviewTotal,
+        onExitPrelabelReview,
+        onMarkPrelabelReviewed,
     } = props;
 
     const playerItems: [JSX.Element, number][] = [];
+
+    if (prelabelReview) {
+        playerItems.push([(
+            <Col className='cvat-player-prelabel-review' key='prelabel_review_status'>
+                <Text type='warning'>
+                    {`Review ${prelabelReviewPosition ?? '?'}/${prelabelReviewTotal}`}
+                </Text>
+                <CheckOutlined
+                    className='cvat-player-prelabel-review-done'
+                    title='Đánh dấu ảnh này đã review và sang ảnh tiếp theo'
+                    onClick={onMarkPrelabelReviewed}
+                />
+                <CloseOutlined
+                    className='cvat-player-prelabel-review-close'
+                    title='Thoát chế độ lọc review'
+                    onClick={onExitPrelabelReview}
+                />
+            </Col>
+        ), 5]);
+    }
 
     playerItems.push([(
         <PlayerButtons

@@ -7,6 +7,7 @@ import React from 'react';
 import { connect } from 'react-redux';
 import { withRouter } from 'react-router';
 import { RouteComponentProps } from 'react-router-dom';
+import message from 'antd/lib/message';
 
 import {
     changeFrameAsync,
@@ -260,7 +261,12 @@ function mapDispatchToProps(dispatch: any): DispatchToProps {
 }
 
 type Props = StateToProps & DispatchToProps & RouteComponentProps;
-class AnnotationTopBarContainer extends React.PureComponent<Props> {
+
+interface State {
+    prelabelReviewFrames: number[] | null;
+}
+
+class AnnotationTopBarContainer extends React.PureComponent<Props, State> {
     private inputFrameRef: React.RefObject<HTMLInputElement>;
     private autoSaveInterval: number | undefined;
     private isWaitingForPlayDelay: boolean;
@@ -270,6 +276,9 @@ class AnnotationTopBarContainer extends React.PureComponent<Props> {
         super(props);
         this.isWaitingForPlayDelay = false;
         this.inputFrameRef = React.createRef<HTMLInputElement>();
+        this.state = {
+            prelabelReviewFrames: null,
+        };
     }
 
     public componentDidMount(): void {
@@ -277,6 +286,8 @@ class AnnotationTopBarContainer extends React.PureComponent<Props> {
             autoSaveInterval, history, jobInstance, setForceExitAnnotationFlag,
         } = this.props;
         this.autoSaveInterval = window.setInterval(this.autoSave.bind(this), autoSaveInterval);
+
+        this.initPrelabelReview();
 
         // eslint-disable-next-line @typescript-eslint/no-this-alias
         const self = this;
@@ -318,6 +329,179 @@ class AnnotationTopBarContainer extends React.PureComponent<Props> {
         window.removeEventListener('beforeunload', this.beforeUnloadCallback);
         this.unblock();
     }
+
+    private async initPrelabelReview(): Promise<void> {
+        const searchParams = new URLSearchParams(window.location.search);
+        if (searchParams.get('prelabelReview') !== '1') {
+            return;
+        }
+
+        const { jobInstance } = this.props;
+        try {
+            const response = await fetch(`/api/jobs/${jobInstance.id}/prelabel-review/frames`, {
+                credentials: 'same-origin',
+            });
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+            const data = await response.json();
+            const frames: number[] = Array.from(new Set<number>(
+                (data.frames || [])
+                    .map((item: { frame_index: number }) => item.frame_index)
+                    .filter((frame: number) => (
+                        Number.isInteger(frame) &&
+                        frame >= jobInstance.startFrame &&
+                        frame <= jobInstance.stopFrame
+                    )),
+            )).sort((a: number, b: number) => a - b);
+
+            this.setState({ prelabelReviewFrames: frames });
+
+            if (!frames.length) {
+                message.info('Không có ảnh cần review');
+                return;
+            }
+
+            if (this.props.frameNumber !== frames[0]) {
+                this.changeFrame(frames[0]);
+            }
+        } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            message.error(`Không tải được danh sách ảnh cần review: ${detail}`);
+        }
+    }
+
+    private findReviewIndexAtOrAfter(frames: number[], frame: number): number {
+        let low = 0;
+        let high = frames.length;
+
+        while (low < high) {
+            const middle = Math.floor((low + high) / 2);
+            if (frames[middle] < frame) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+
+        return low;
+    }
+
+    private nearestReviewFrame(frames: number[], frame: number): number {
+        const position = this.findReviewIndexAtOrAfter(frames, frame);
+        if (position <= 0) {
+            return frames[0];
+        }
+        if (position >= frames.length) {
+            return frames[frames.length - 1];
+        }
+
+        const after = frames[position];
+        const before = frames[position - 1];
+        return (after - frame) < (frame - before) ? after : before;
+    }
+
+    private moveToNextReviewFrame(): boolean {
+        const frames = this.state.prelabelReviewFrames;
+        if (frames === null) {
+            return false;
+        }
+        if (!frames.length) {
+            return true;
+        }
+
+        const { frameNumber, playing, onSwitchPlay } = this.props;
+        let position = this.findReviewIndexAtOrAfter(frames, frameNumber);
+        if (position < frames.length && frames[position] === frameNumber) {
+            position += 1;
+        }
+        if (position >= frames.length) {
+            return true;
+        }
+
+        if (playing) {
+            onSwitchPlay(false);
+        }
+        this.changeFrame(frames[position]);
+        return true;
+    }
+
+    private moveToPrevReviewFrame(): boolean {
+        const frames = this.state.prelabelReviewFrames;
+        if (frames === null) {
+            return false;
+        }
+        if (!frames.length) {
+            return true;
+        }
+
+        const { frameNumber, playing, onSwitchPlay } = this.props;
+        const position = this.findReviewIndexAtOrAfter(frames, frameNumber) - 1;
+        if (position < 0) {
+            return true;
+        }
+
+        if (playing) {
+            onSwitchPlay(false);
+        }
+        this.changeFrame(frames[position]);
+        return true;
+    }
+
+    private markReviewFrameReviewed(frame: number): void {
+        const frames = this.state.prelabelReviewFrames;
+        if (frames === null || !frames.includes(frame)) {
+            return;
+        }
+
+        const { jobInstance } = this.props;
+        this.setState({ prelabelReviewFrames: frames.filter((item) => item !== frame) });
+
+        const csrfToken = document.cookie
+            .split('; ')
+            .find((row) => row.startsWith('csrftoken='))
+            ?.split('=')[1];
+        fetch(`/api/jobs/${jobInstance.id}/prelabel-review/reviewed`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+                'Content-Type': 'application/json',
+                ...(csrfToken ? { 'X-CSRFTOKEN': csrfToken } : {}),
+            },
+            body: JSON.stringify({ frames: [frame] }),
+        }).catch(() => undefined);
+    }
+
+    private onMarkPrelabelReviewed = (): void => {
+        const frames = this.state.prelabelReviewFrames;
+        if (frames === null || !frames.length) {
+            return;
+        }
+
+        const { frameNumber, playing, onSwitchPlay } = this.props;
+        this.markReviewFrameReviewed(frameNumber);
+
+        const remaining = frames.filter((frame) => frame !== frameNumber);
+        if (!remaining.length) {
+            message.success('Đã review xong ảnh cuối cùng');
+            return;
+        }
+
+        const position = this.findReviewIndexAtOrAfter(remaining, frameNumber + 1);
+        if (position < remaining.length) {
+            if (playing) {
+                onSwitchPlay(false);
+            }
+            this.changeFrame(remaining[position]);
+        }
+    };
+
+    private exitPrelabelReview = (): void => {
+        this.setState({ prelabelReviewFrames: null });
+        const url = new URL(window.location.href);
+        url.searchParams.delete('prelabelReview');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+    };
 
     private async handlePlayIfNecessary(): Promise<void> {
         const {
@@ -406,6 +590,13 @@ class AnnotationTopBarContainer extends React.PureComponent<Props> {
             frameNumber, jobInstance, onSwitchPlay, playing,
         } = this.props;
 
+        if (this.state.prelabelReviewFrames !== null) {
+            if (playing) {
+                onSwitchPlay(false);
+            }
+            return;
+        }
+
         if (playing) {
             onSwitchPlay(false);
         } else if (frameNumber < jobInstance.stopFrame) {
@@ -419,6 +610,17 @@ class AnnotationTopBarContainer extends React.PureComponent<Props> {
             onSwitchPlay, showDeletedFrames,
         } = this.props;
 
+        const reviewFrames = this.state.prelabelReviewFrames;
+        if (reviewFrames !== null) {
+            if (reviewFrames.length) {
+                if (playing) {
+                    onSwitchPlay(false);
+                }
+                this.changeFrame(reviewFrames[0]);
+            }
+            return;
+        }
+
         const newFrame =
             await jobInstance.frames.search({ notDeleted: !showDeletedFrames }, jobInstance.startFrame, frameNumber);
         if (newFrame !== frameNumber && newFrame !== null) {
@@ -430,6 +632,10 @@ class AnnotationTopBarContainer extends React.PureComponent<Props> {
     };
 
     private onBackward = async (): Promise<void> => {
+        if (this.moveToPrevReviewFrame()) {
+            return;
+        }
+
         const {
             frameNumber, frameStep, jobInstance, playing,
             onSwitchPlay, showDeletedFrames,
@@ -450,6 +656,10 @@ class AnnotationTopBarContainer extends React.PureComponent<Props> {
     };
 
     private onPrevFrame = async (): Promise<void> => {
+        if (this.moveToPrevReviewFrame()) {
+            return;
+        }
+
         const {
             frameNumber, jobInstance, playing, searchAnnotations,
             onSwitchPlay, showDeletedFrames, navigationType, searchChapters,
@@ -481,6 +691,10 @@ class AnnotationTopBarContainer extends React.PureComponent<Props> {
     };
 
     private onNextFrame = async (): Promise<void> => {
+        if (this.moveToNextReviewFrame()) {
+            return;
+        }
+
         const {
             frameNumber, jobInstance, playing, searchAnnotations, searchChapters,
             onSwitchPlay, showDeletedFrames, navigationType,
@@ -511,6 +725,10 @@ class AnnotationTopBarContainer extends React.PureComponent<Props> {
     };
 
     private onForward = async (): Promise<void> => {
+        if (this.moveToNextReviewFrame()) {
+            return;
+        }
+
         const {
             frameNumber, frameStep, jobInstance, playing,
             onSwitchPlay, showDeletedFrames,
@@ -536,6 +754,17 @@ class AnnotationTopBarContainer extends React.PureComponent<Props> {
             onSwitchPlay, showDeletedFrames,
         } = this.props;
 
+        const reviewFrames = this.state.prelabelReviewFrames;
+        if (reviewFrames !== null) {
+            if (reviewFrames.length) {
+                if (playing) {
+                    onSwitchPlay(false);
+                }
+                this.changeFrame(reviewFrames[reviewFrames.length - 1]);
+            }
+            return;
+        }
+
         const newFrame =
             await jobInstance.frames.search({ notDeleted: !showDeletedFrames }, jobInstance.stopFrame, frameNumber);
         if (newFrame !== frameNumber && newFrame !== null) {
@@ -547,6 +776,13 @@ class AnnotationTopBarContainer extends React.PureComponent<Props> {
     };
 
     private searchAnnotations = (direction: 'forward' | 'backward'): void => {
+        if (direction === 'forward' && this.moveToNextReviewFrame()) {
+            return;
+        }
+        if (direction === 'backward' && this.moveToPrevReviewFrame()) {
+            return;
+        }
+
         const {
             frameNumber, jobInstance, searchAnnotations,
         } = this.props;
@@ -595,6 +831,18 @@ class AnnotationTopBarContainer extends React.PureComponent<Props> {
         const {
             playing, onSwitchPlay, jobInstance, showDeletedFrames,
         } = this.props;
+
+        const reviewFrames = this.state.prelabelReviewFrames;
+        if (reviewFrames !== null) {
+            if (playing) {
+                onSwitchPlay(false);
+            }
+            if (reviewFrames.length) {
+                this.changeFrame(this.nearestReviewFrame(reviewFrames, value));
+            }
+            return;
+        }
+
         if (playing) {
             onSwitchPlay(false);
         }
@@ -612,6 +860,20 @@ class AnnotationTopBarContainer extends React.PureComponent<Props> {
         const {
             frameNumber, onSwitchPlay, playing, jobInstance, showDeletedFrames,
         } = this.props;
+
+        const reviewFrames = this.state.prelabelReviewFrames;
+        if (reviewFrames !== null) {
+            if (playing) {
+                onSwitchPlay(false);
+            }
+            if (reviewFrames.length) {
+                const target = this.nearestReviewFrame(reviewFrames, Math.min(jobInstance.stopFrame, value));
+                if (target !== frameNumber) {
+                    this.changeFrame(target);
+                }
+            }
+            return;
+        }
 
         if (value !== frameNumber) {
             if (playing) {
@@ -737,8 +999,23 @@ class AnnotationTopBarContainer extends React.PureComponent<Props> {
             showSearchFrameByName,
         } = this.props;
 
+        const { prelabelReviewFrames } = this.state;
+        const prelabelReview = prelabelReviewFrames !== null;
+        let prelabelReviewPosition: number | null = null;
+        if (prelabelReviewFrames !== null && prelabelReviewFrames.length) {
+            const position = this.findReviewIndexAtOrAfter(prelabelReviewFrames, frameNumber);
+            if (position < prelabelReviewFrames.length && prelabelReviewFrames[position] === frameNumber) {
+                prelabelReviewPosition = position + 1;
+            }
+        }
+
         return (
             <AnnotationTopBarComponent
+                prelabelReview={prelabelReview}
+                prelabelReviewPosition={prelabelReviewPosition}
+                prelabelReviewTotal={prelabelReviewFrames?.length ?? 0}
+                onExitPrelabelReview={this.exitPrelabelReview}
+                onMarkPrelabelReviewed={this.onMarkPrelabelReviewed}
                 showStatistics={this.showStatistics}
                 showFilters={this.showFilters}
                 onSwitchPlay={this.onSwitchPlay}

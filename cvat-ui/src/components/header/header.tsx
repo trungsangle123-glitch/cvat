@@ -22,6 +22,7 @@ import {
     TeamOutlined,
     PlusOutlined,
     MailOutlined,
+    CheckCircleOutlined,
 } from '@ant-design/icons';
 import Layout from 'antd/lib/layout';
 import Button from 'antd/lib/button';
@@ -261,6 +262,13 @@ function HeaderComponent(props: Props): JSX.Element {
         });
     }, [about]);
 
+    const showSourceUIConfirmation = useCallback((): void => {
+        Modal.success({
+            title: 'Xác nhận chỉnh sửa CVAT',
+            content: 'Source và giao diện người dùng của CVAT đã được chỉnh sửa.',
+        });
+    }, []);
+
     const closeSettings = useCallback(() => {
         switchSettingsModalVisible(false);
     }, []);
@@ -491,6 +499,14 @@ function HeaderComponent(props: Props): JSX.Element {
                 ) : null}
             </div>
             <div className='cvat-right-header'>
+                <Button
+                    type='primary'
+                    icon={<CheckCircleOutlined />}
+                    onClick={showSourceUIConfirmation}
+                    aria-label='Xác nhận source và UI CVAT đã được chỉnh sửa'
+                >
+                    Source &amp; UI đã sửa
+                </Button>
                 <CVATTooltip overlay='Click to open repository'>
                     <Button
                         icon={<GithubOutlined />}

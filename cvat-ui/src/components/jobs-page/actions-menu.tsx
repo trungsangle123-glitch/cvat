@@ -83,6 +83,35 @@ function JobActionsComponent(
         dispatch(exportActions.openExportDatasetModal(jobInstance));
     }, [jobInstance]);
 
+    const onPrelabelReview = useCallback(async () => {
+        try {
+            const response = await fetch(`/api/jobs/${jobInstance.id}/prelabel-review/frames`, {
+                credentials: 'same-origin',
+            });
+            if (!response.ok) {
+                throw new Error('Không tải được danh sách ảnh cần review');
+            }
+            const data = await response.json();
+            const frames = (data.frames || [])
+                .map((item: { frame_index: number }) => item.frame_index)
+                .filter((frame: number) => Number.isInteger(frame));
+
+            if (!frames.length) {
+                Modal.info({ title: 'Không có ảnh cần review' });
+                return;
+            }
+
+            window.location.assign(
+                `/tasks/${jobInstance.taskId}/jobs/${jobInstance.id}?prelabelReview=1&frame=${frames[0]}`,
+            );
+        } catch (error) {
+            Modal.error({
+                title: 'Lỗi lọc ảnh review',
+                content: error instanceof Error ? error.message : String(error),
+            });
+        }
+    }, [jobInstance]);
+
     const onMergeConsensusJob = useCallback(() => {
         if (jobInstance.replicasCount > 0) {
             Modal.confirm({
@@ -224,6 +253,7 @@ function JobActionsComponent(
             onOpenBugTracker: jobInstance.bugTracker ? onOpenBugTracker : null,
             onImportAnnotations,
             onExportAnnotations,
+            onPrelabelReview,
             onMergeConsensusJob: jobInstance.replicasCount > 0 ? onMergeConsensusJob : null,
             onDeleteJob: jobInstance.type === JobType.GROUND_TRUTH ? onDeleteJob : null,
             onGoToParent: jobInstance.parentJobId ? onGoToParent : null,

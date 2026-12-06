@@ -161,6 +161,7 @@ from utils.dataset_manifest import ImageManifestManager
 
 from . import models
 from .log import ServerLogManager
+from .prelabel_review import build_review, load_queue, mark_reviewed, queue_path, save_queue
 
 slogger = ServerLogManager(__name__)
 
@@ -1165,6 +1166,24 @@ class TaskViewSet(
     ordering = "-id"
     iam_supports_organization_params = True
     iam_permission_class = TaskPermission
+
+    def _prelabel_task_dir(self, db_task: models.Task):
+        return db_task.get_dirname() / "prelabel_review"
+
+    @action(detail=True, methods=["POST"], url_path="prelabel-review/import")
+    def prelabel_review_import(self, request: ExtendedRequest, pk: int):
+        db_task = self.get_object()
+        payload = request.data
+        if isinstance(payload, dict) and isinstance(payload.get("prelabel"), dict):
+            payload = payload["prelabel"]
+        if not isinstance(payload, dict):
+            raise serializers.ValidationError("Prelabel JSON must be an object")
+
+        from cvat.apps.engine.prelabel_review import build_review, save_queue
+        task_frames = range(db_task.data.start_frame, db_task.data.stop_frame + 1)
+        queue = build_review(payload, task_frames)
+        save_queue(self._prelabel_task_dir(db_task), queue)
+        return Response(queue)
 
     def get_serializer_class(self):
         if self.request.method in SAFE_METHODS:
@@ -2285,6 +2304,64 @@ class JobViewSet(
             return JobReadSerializer
         else:
             return JobWriteSerializer
+
+    def _prelabel_job_dir(self, db_job: models.Job):
+        return db_job.get_dirname() / "prelabel_review"
+
+    def _prelabel_job_queue_dir(self, db_job: models.Job):
+        job_dir = self._prelabel_job_dir(db_job)
+        if queue_path(job_dir).is_file():
+            return job_dir
+        return db_job.segment.task.get_dirname() / "prelabel_review"
+
+    @action(detail=True, methods=["GET"], url_path="prelabel-review/frames")
+    def prelabel_review_frames(self, request: ExtendedRequest, pk: int):
+        db_job = self.get_object()
+        queue = load_queue(self._prelabel_job_queue_dir(db_job))
+        allowed_frames = set(db_job.segment.frame_set)
+        frames = [frame for frame in queue.get("frames", [])
+                  if frame["frame_index"] in allowed_frames]
+        boxes = [box for box in queue.get("boxes", [])
+                 if box["frame_index"] in allowed_frames]
+        return Response({
+            **queue,
+            "frames": frames,
+            "boxes": boxes,
+            "review_count": len(boxes),
+        })
+
+    @action(detail=True, methods=["POST"], url_path="prelabel-review/reviewed")
+    def prelabel_review_reviewed(self, request: ExtendedRequest, pk: int):
+        db_job = self.get_object()
+        raw_frames = request.data.get("frames", []) if isinstance(request.data, dict) else []
+        frames: set[int] = set()
+        for frame in raw_frames:
+            try:
+                frames.add(int(frame))
+            except (TypeError, ValueError):
+                continue
+
+        queue_dir = self._prelabel_job_queue_dir(db_job)
+        queue = load_queue(queue_dir)
+        if not queue.get("frames"):
+            return Response(queue)
+
+        save_queue(queue_dir, mark_reviewed(queue, frames))
+        return Response(load_queue(queue_dir))
+
+    @action(detail=True, methods=["POST"], url_path="prelabel-review/import")
+    def prelabel_review_import(self, request: ExtendedRequest, pk: int):
+        db_job = self.get_object()
+        payload = request.data
+        if isinstance(payload, dict) and isinstance(payload.get("prelabel"), dict):
+            payload = payload["prelabel"]
+        if not isinstance(payload, dict):
+            raise serializers.ValidationError("Prelabel JSON must be an object")
+
+        job_frames = db_job.segment.frame_set
+        queue = build_review(payload, job_frames)
+        save_queue(self._prelabel_job_dir(db_job), queue)
+        return Response(queue)
 
     @transaction.atomic
     def perform_create(self, serializer):

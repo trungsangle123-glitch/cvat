@@ -19,6 +19,7 @@ interface MenuItemsData {
     onOpenBugTracker: (() => void) | null;
     onImportAnnotations: () => void;
     onExportAnnotations: () => void;
+    onPrelabelReview: () => void;
     onMergeConsensusJob: (() => void) | null;
     onDeleteJob: (() => void) | null;
     onGoToParent: (() => void) | null;
@@ -38,6 +39,7 @@ enum MenuKeys {
     VIEW_ANALYTICS = 'view-analytics',
     MERGE_SPECIFIC_CONSENSUS_JOBS = 'merge_specific_consensus_jobs',
     IMPORT_JOB = 'import_job',
+    PRELABEL_REVIEW = 'prelabel_review',
     BUG_TRACKER = 'bug_tracker',
     PROJECT = 'project',
     TASK = 'task',
@@ -57,6 +59,7 @@ export default function JobActionsItems(
         onOpenBugTracker,
         onImportAnnotations,
         onExportAnnotations,
+        onPrelabelReview,
         onMergeConsensusJob,
         onDeleteJob,
         jobsToAct,
@@ -135,6 +138,13 @@ export default function JobActionsItems(
         label: withCount('Import annotations', MenuKeys.IMPORT_JOB),
         disabled: isDisabled(MenuKeys.IMPORT_JOB),
     }, 50]);
+
+    menuItems.push([{
+        key: MenuKeys.PRELABEL_REVIEW,
+        onClick: onPrelabelReview,
+        label: withCount('Lọc ảnh review', MenuKeys.PRELABEL_REVIEW),
+        disabled: isBulkMode,
+    }, 55]);
 
     menuItems.push([{
         key: MenuKeys.EXPORT_JOB,

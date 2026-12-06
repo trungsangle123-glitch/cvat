@@ -1,12 +1,11 @@
-# Starts CVAT + Nuclio and opens the public tunnel.
+# Starts CVAT + Nuclio locally.
 # Run from anywhere:  powershell -ExecutionPolicy Bypass -File D:\Vinuni\cvat-day2\cvat-start.ps1
-# NOTE: the trycloudflare URL is NEW every time - copy it from the output and share it.
 
-$cf = "C:\Program Files (x86)\cloudflared\cloudflared.exe"
 
-Write-Host "== Starting CVAT containers..." -ForegroundColor Cyan
+Write-Host "== Building CVAT containers..." -ForegroundColor Cyan
 Push-Location "D:\Vinuni\cvat-day2"
-docker compose -f docker-compose.yml -f components/serverless/docker-compose.serverless.yml -f docker-compose.serverless.override.yml -f docker-compose.tunnel.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.dev.yml -f components/serverless/docker-compose.serverless.yml -f docker-compose.serverless.override.yml build
+docker compose -f docker-compose.yml -f docker-compose.dev.yml -f components/serverless/docker-compose.serverless.yml -f docker-compose.serverless.override.yml up -d --build --force-recreate
 Pop-Location
 
 Write-Host "== Waiting for CVAT web UI..." -ForegroundColor Cyan
@@ -24,7 +23,3 @@ if (-not $ok) {
 }
 Write-Host "   CVAT is up locally at http://localhost:8080" -ForegroundColor Green
 
-Write-Host "== Opening public tunnel (keep this window open!)..." -ForegroundColor Cyan
-Write-Host "   --> The URL below is NEW every time. Share it with your team." -ForegroundColor Yellow
-Write-Host ""
-& $cf tunnel --url http://localhost:8080 --http-host-header localhost

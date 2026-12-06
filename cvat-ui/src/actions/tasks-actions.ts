@@ -317,6 +317,31 @@ ThunkAction {
                 },
             });
 
+            if (data.prelabelFile) {
+                const prelabelPayload = await (data.prelabelFile as File).text();
+                const csrfToken = document.cookie
+                    .split('; ')
+                    .find((item) => item.startsWith('csrftoken='))?.split('=')[1] ?? '';
+                try {
+                    const response = await fetch(`/api/tasks/${savedTask.id}/prelabel-review/import`, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRFTOKEN': csrfToken,
+                        },
+                        body: prelabelPayload,
+                    });
+                    if (!response.ok) {
+                        // eslint-disable-next-line no-console
+                        console.error('Prelabel review import failed', await response.text());
+                    }
+                } catch (error) {
+                    // eslint-disable-next-line no-console
+                    console.error('Prelabel review import failed', error);
+                }
+            }
+
             dispatch(updateTaskInState(savedTask));
             dispatch(getTaskPreviewAsync(savedTask));
             return savedTask;
