@@ -161,7 +161,7 @@ from utils.dataset_manifest import ImageManifestManager
 
 from . import models
 from .log import ServerLogManager
-from .prelabel_review import build_review, mark_reviewed
+from .prelabel_review import build_review
 
 slogger = ServerLogManager(__name__)
 
@@ -170,6 +170,167 @@ _UPLOAD_PARSER_CLASSES = api_settings.DEFAULT_PARSER_CLASSES + [MultiPartParser]
 _DATA_CHECKSUM_HEADER_NAME = "X-Checksum"
 _DATA_UPDATED_DATE_HEADER_NAME = "X-Updated-Date"
 _RETRY_AFTER_TIMEOUT = 10
+
+
+def _normalize_label_name(name) -> str:
+    return str(name).strip().lower() if name is not None else ""
+
+
+def _prelabel_label_ids(db_job: models.Job) -> dict[str, int]:
+    return {
+        _normalize_label_name(label.name): label.id
+        for label in db_job.segment.task.get_labels()
+    }
+
+
+def _prelabel_payload_to_shapes(
+    payload: dict, label_ids: dict[str, int], allowed_frames: set[int],
+) -> list[dict]:
+    shapes = []
+    for record in payload.get("records", []) or []:
+        try:
+            frame = int(record.get("frame_index"))
+        except (TypeError, ValueError):
+            continue
+        if frame not in allowed_frames:
+            continue
+
+        for box in record.get("boxes", []) or []:
+            label_id = label_ids.get(_normalize_label_name(box.get("label")))
+            bbox = box.get("bbox_xyxy")
+            if label_id is None or not bbox or len(bbox) < 4:
+                continue
+            try:
+                confidence = float(box.get("conf", 1))
+            except (TypeError, ValueError):
+                confidence = 1.0
+
+            shapes.append({
+                "type": models.ShapeType.RECTANGLE.value,
+                "frame": frame,
+                "label_id": label_id,
+                "points": [float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])],
+                "score": min(1.0, max(0.0, confidence)),
+                "source": models.SourceType.AUTO.value,
+                "group": 0,
+                "occluded": False,
+                "outside": False,
+                "z_order": 0,
+                "rotation": 0,
+                "attributes": [],
+            })
+    return shapes
+
+
+def prelabel_payload_stats(
+    payload: dict, label_ids: dict[str, int], allowed_frames: set[int],
+) -> dict:
+    payload_boxes = 0
+    payload_frames = 0
+    matched_boxes = 0
+    unmatched_labels = set()
+    for record in payload.get("records", []) or []:
+        payload_frames += 1
+        try:
+            frame = int(record.get("frame_index"))
+        except (TypeError, ValueError):
+            frame = None
+        for box in record.get("boxes", []) or []:
+            payload_boxes += 1
+            if _normalize_label_name(box.get("label")) not in label_ids:
+                unmatched_labels.add(str(box.get("label")))
+            elif frame in allowed_frames and box.get("bbox_xyxy") and len(box["bbox_xyxy"]) >= 4:
+                matched_boxes += 1
+
+    return {
+        "payload_boxes": payload_boxes,
+        "payload_frames": payload_frames,
+        "matched_boxes": matched_boxes,
+        "unmatched_labels": sorted(unmatched_labels),
+    }
+
+
+def import_prelabel_into_job(db_job: models.Job, payload: dict) -> int:
+    label_ids = _prelabel_label_ids(db_job)
+    allowed_frames = set(db_job.segment.frame_set)
+    shapes = _prelabel_payload_to_shapes(payload, label_ids, allowed_frames)
+    if not shapes:
+        return 0
+
+    from cvat.apps.dataset_manager.task import PatchAction, patch_job_data
+
+    patch_job_data(
+        db_job.id,
+        {
+            "version": 0,
+            "tags": [],
+            "tracks": [],
+            "intervals": [],
+            "shapes": shapes,
+        },
+        PatchAction.CREATE,
+        db_job=db_job,
+    )
+    return len(shapes)
+
+
+def _prelabel_frame_sizes(db_job: models.Job) -> dict[int, tuple[int, int]]:
+    task = db_job.segment.task
+    frames = list(db_job.segment.frame_set)
+    sizes: dict[int, tuple[int, int]] = {}
+
+    image_sizes = models.Image.objects.filter(
+        data=task.data, frame__in=frames,
+    ).values_list("frame", "width", "height")
+    for frame, width, height in image_sizes:
+        if width and height:
+            sizes[int(frame)] = (int(width), int(height))
+
+    if not sizes:
+        try:
+            video = task.data.video
+        except models.Video.DoesNotExist:
+            video = None
+        if video is not None and video.width and video.height:
+            for frame in frames:
+                sizes[int(frame)] = (int(video.width), int(video.height))
+
+    return sizes
+
+
+def build_prelabel_review_queue(db_job: models.Job) -> dict:
+    shapes = models.LabeledShape.objects.filter(
+        job=db_job,
+        outside=False,
+        source=models.SourceType.AUTO.value,
+    ).select_related("label")
+
+    sizes = _prelabel_frame_sizes(db_job)
+    records: dict[int, dict] = {}
+    auto_shapes = 0
+    auto_frames: set[int] = set()
+    for shape in shapes:
+        if shape.type != models.ShapeType.RECTANGLE.value:
+            continue
+        points = shape.points or []
+        if len(points) < 4:
+            continue
+        auto_shapes += 1
+        auto_frames.add(shape.frame)
+        record = records.setdefault(shape.frame, {"frame_index": shape.frame, "boxes": []})
+        if shape.frame in sizes:
+            record["width"], record["height"] = sizes[shape.frame]
+        record["boxes"].append({
+            "conf": float(shape.score),
+            "label": shape.label.name,
+            "bbox_xyxy": [float(points[0]), float(points[1]), float(points[2]), float(points[3])],
+            "box_index": shape.id,
+        })
+
+    queue = build_review({"records": list(records.values())}, db_job.segment.frame_set)
+    queue["auto_shapes"] = auto_shapes
+    queue["auto_frames"] = len(auto_frames)
+    return queue
 
 
 class AnnotationGetThrottleMixin:
@@ -1176,12 +1337,23 @@ class TaskViewSet(
         if not isinstance(payload, dict):
             raise serializers.ValidationError("Prelabel JSON must be an object")
 
-        models.PrelabelReview.objects.update_or_create(
-            task=db_task,
-            defaults={"payload": payload, "reviewed_frames": []},
-        )
+        jobs = list(models.Job.objects.filter(segment__task=db_task))
+        imported = 0
+        for db_job in jobs:
+            imported += import_prelabel_into_job(db_job, payload)
+
         task_frames = range(db_task.data.start_frame, db_task.data.stop_frame + 1)
+        label_ids = {_normalize_label_name(label.name): label.id for label in db_task.get_labels()}
         queue = build_review(payload, task_frames)
+        queue.update(prelabel_payload_stats(payload, label_ids, set(task_frames)))
+        queue["imported_shapes"] = imported
+        queue["job_count"] = len(jobs)
+        slogger.glob.info(
+            "Prelabel import task %s: jobs=%s imported=%s payload_boxes=%s matched_boxes=%s "
+            "payload_frames=%s unmatched_labels=%s",
+            db_task.id, len(jobs), imported, queue["payload_boxes"], queue["matched_boxes"],
+            queue["payload_frames"], queue["unmatched_labels"],
+        )
         return Response(queue)
 
     def get_serializer_class(self):
@@ -2304,43 +2476,15 @@ class JobViewSet(
         else:
             return JobWriteSerializer
 
-    def _get_prelabel_review(self, db_job: models.Job) -> models.PrelabelReview | None:
-        record = models.PrelabelReview.objects.filter(job=db_job).first()
-        if record is None:
-            record = models.PrelabelReview.objects.filter(task=db_job.segment.task).first()
-        return record
-
-    def _build_prelabel_queue(self, db_job: models.Job,
-                              record: models.PrelabelReview | None) -> dict:
-        if record is None:
-            return {"frames": [], "boxes": [], "review_count": 0}
-        queue = build_review(record.payload or {}, db_job.segment.frame_set)
-        return mark_reviewed(queue, record.reviewed_frames or [])
-
     @action(detail=True, methods=["GET"], url_path="prelabel-review/frames")
     def prelabel_review_frames(self, request: ExtendedRequest, pk: int):
         db_job = self.get_object()
-        return Response(self._build_prelabel_queue(db_job, self._get_prelabel_review(db_job)))
+        return Response(build_prelabel_review_queue(db_job))
 
     @action(detail=True, methods=["POST"], url_path="prelabel-review/reviewed")
     def prelabel_review_reviewed(self, request: ExtendedRequest, pk: int):
         db_job = self.get_object()
-        raw_frames = request.data.get("frames", []) if isinstance(request.data, dict) else []
-        frames: set[int] = set()
-        for frame in raw_frames:
-            try:
-                frames.add(int(frame))
-            except (TypeError, ValueError):
-                continue
-
-        record = self._get_prelabel_review(db_job)
-        if record is None:
-            return Response({"frames": [], "boxes": [], "review_count": 0})
-
-        reviewed = set(int(f) for f in (record.reviewed_frames or []))
-        record.reviewed_frames = sorted(reviewed | frames)
-        record.save(update_fields=["reviewed_frames", "updated_date"])
-        return Response(self._build_prelabel_queue(db_job, record))
+        return Response(build_prelabel_review_queue(db_job))
 
     @action(detail=True, methods=["POST"], url_path="prelabel-review/import")
     def prelabel_review_import(self, request: ExtendedRequest, pk: int):
@@ -2351,11 +2495,18 @@ class JobViewSet(
         if not isinstance(payload, dict):
             raise serializers.ValidationError("Prelabel JSON must be an object")
 
-        record, _ = models.PrelabelReview.objects.update_or_create(
-            job=db_job,
-            defaults={"payload": payload, "reviewed_frames": []},
+        imported = import_prelabel_into_job(db_job, payload)
+        queue = build_prelabel_review_queue(db_job)
+        label_ids = _prelabel_label_ids(db_job)
+        queue.update(prelabel_payload_stats(payload, label_ids, set(db_job.segment.frame_set)))
+        queue["imported_shapes"] = imported
+        slogger.glob.info(
+            "Prelabel import job %s: imported=%s auto_shapes=%s payload_boxes=%s "
+            "matched_boxes=%s payload_frames=%s unmatched_labels=%s",
+            db_job.id, imported, queue["auto_shapes"], queue["payload_boxes"],
+            queue["matched_boxes"], queue["payload_frames"], queue["unmatched_labels"],
         )
-        return Response(self._build_prelabel_queue(db_job, record))
+        return Response(queue)
 
     @transaction.atomic
     def perform_create(self, serializer):
