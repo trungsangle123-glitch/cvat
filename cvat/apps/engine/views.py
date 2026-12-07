@@ -161,7 +161,7 @@ from utils.dataset_manifest import ImageManifestManager
 
 from . import models
 from .log import ServerLogManager
-from .prelabel_review import build_review, load_queue, mark_reviewed, queue_path, save_queue
+from .prelabel_review import build_review, mark_reviewed
 
 slogger = ServerLogManager(__name__)
 
@@ -1167,9 +1167,6 @@ class TaskViewSet(
     iam_supports_organization_params = True
     iam_permission_class = TaskPermission
 
-    def _prelabel_task_dir(self, db_task: models.Task):
-        return db_task.get_dirname() / "prelabel_review"
-
     @action(detail=True, methods=["POST"], url_path="prelabel-review/import")
     def prelabel_review_import(self, request: ExtendedRequest, pk: int):
         db_task = self.get_object()
@@ -1179,10 +1176,12 @@ class TaskViewSet(
         if not isinstance(payload, dict):
             raise serializers.ValidationError("Prelabel JSON must be an object")
 
-        from cvat.apps.engine.prelabel_review import build_review, save_queue
+        models.PrelabelReview.objects.update_or_create(
+            task=db_task,
+            defaults={"payload": payload, "reviewed_frames": []},
+        )
         task_frames = range(db_task.data.start_frame, db_task.data.stop_frame + 1)
         queue = build_review(payload, task_frames)
-        save_queue(self._prelabel_task_dir(db_task), queue)
         return Response(queue)
 
     def get_serializer_class(self):
@@ -2305,30 +2304,23 @@ class JobViewSet(
         else:
             return JobWriteSerializer
 
-    def _prelabel_job_dir(self, db_job: models.Job):
-        return db_job.get_dirname() / "prelabel_review"
+    def _get_prelabel_review(self, db_job: models.Job) -> models.PrelabelReview | None:
+        record = models.PrelabelReview.objects.filter(job=db_job).first()
+        if record is None:
+            record = models.PrelabelReview.objects.filter(task=db_job.segment.task).first()
+        return record
 
-    def _prelabel_job_queue_dir(self, db_job: models.Job):
-        job_dir = self._prelabel_job_dir(db_job)
-        if queue_path(job_dir).is_file():
-            return job_dir
-        return db_job.segment.task.get_dirname() / "prelabel_review"
+    def _build_prelabel_queue(self, db_job: models.Job,
+                              record: models.PrelabelReview | None) -> dict:
+        if record is None:
+            return {"frames": [], "boxes": [], "review_count": 0}
+        queue = build_review(record.payload or {}, db_job.segment.frame_set)
+        return mark_reviewed(queue, record.reviewed_frames or [])
 
     @action(detail=True, methods=["GET"], url_path="prelabel-review/frames")
     def prelabel_review_frames(self, request: ExtendedRequest, pk: int):
         db_job = self.get_object()
-        queue = load_queue(self._prelabel_job_queue_dir(db_job))
-        allowed_frames = set(db_job.segment.frame_set)
-        frames = [frame for frame in queue.get("frames", [])
-                  if frame["frame_index"] in allowed_frames]
-        boxes = [box for box in queue.get("boxes", [])
-                 if box["frame_index"] in allowed_frames]
-        return Response({
-            **queue,
-            "frames": frames,
-            "boxes": boxes,
-            "review_count": len(boxes),
-        })
+        return Response(self._build_prelabel_queue(db_job, self._get_prelabel_review(db_job)))
 
     @action(detail=True, methods=["POST"], url_path="prelabel-review/reviewed")
     def prelabel_review_reviewed(self, request: ExtendedRequest, pk: int):
@@ -2341,13 +2333,14 @@ class JobViewSet(
             except (TypeError, ValueError):
                 continue
 
-        queue_dir = self._prelabel_job_queue_dir(db_job)
-        queue = load_queue(queue_dir)
-        if not queue.get("frames"):
-            return Response(queue)
+        record = self._get_prelabel_review(db_job)
+        if record is None:
+            return Response({"frames": [], "boxes": [], "review_count": 0})
 
-        save_queue(queue_dir, mark_reviewed(queue, frames))
-        return Response(load_queue(queue_dir))
+        reviewed = set(int(f) for f in (record.reviewed_frames or []))
+        record.reviewed_frames = sorted(reviewed | frames)
+        record.save(update_fields=["reviewed_frames", "updated_date"])
+        return Response(self._build_prelabel_queue(db_job, record))
 
     @action(detail=True, methods=["POST"], url_path="prelabel-review/import")
     def prelabel_review_import(self, request: ExtendedRequest, pk: int):
@@ -2358,10 +2351,11 @@ class JobViewSet(
         if not isinstance(payload, dict):
             raise serializers.ValidationError("Prelabel JSON must be an object")
 
-        job_frames = db_job.segment.frame_set
-        queue = build_review(payload, job_frames)
-        save_queue(self._prelabel_job_dir(db_job), queue)
-        return Response(queue)
+        record, _ = models.PrelabelReview.objects.update_or_create(
+            job=db_job,
+            defaults={"payload": payload, "reviewed_frames": []},
+        )
+        return Response(self._build_prelabel_queue(db_job, record))
 
     @transaction.atomic
     def perform_create(self, serializer):

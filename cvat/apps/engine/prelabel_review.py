@@ -3,10 +3,8 @@
 
 from __future__ import annotations
 
-import json
 import statistics
 from collections import defaultdict
-from pathlib import Path
 from typing import Iterable
 
 
@@ -123,24 +121,6 @@ def build_review(payload: dict, job_frame_set: Iterable[int], min_samples: int =
         "rare_classes": rare_classes,
         "review_count": len(review_boxes),
     }
-
-
-def queue_path(job_dir: Path) -> Path:
-    return job_dir / "prelabel_review.json"
-
-
-def save_queue(job_dir: Path, payload: dict) -> Path:
-    job_dir.mkdir(parents=True, exist_ok=True)
-    path = queue_path(job_dir)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    return path
-
-
-def load_queue(job_dir: Path) -> dict:
-    path = queue_path(job_dir)
-    if not path.is_file():
-        return {"frames": [], "boxes": [], "review_count": 0}
-    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def mark_reviewed(queue: dict, frames: Iterable[int]) -> dict:

@@ -1438,6 +1438,32 @@ class Job(DirtyFieldsMixin, TimestampedModel, AssignableModel, FileSystemRelated
         job_path.mkdir(parents=True)
 
 
+class PrelabelReview(models.Model):
+    "Stores the raw prelabel payload used to build the review queue on demand."
+
+    job = models.OneToOneField(
+        Job, on_delete=models.CASCADE, null=True, blank=True, related_name="prelabel_review"
+    )
+    task = models.OneToOneField(
+        Task, on_delete=models.CASCADE, null=True, blank=True, related_name="prelabel_review"
+    )
+    payload = models.JSONField(default=dict)
+    reviewed_frames = models.JSONField(default=list)
+    updated_date = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        default_permissions = ()
+        constraints = [
+            models.CheckConstraint(
+                check=(
+                    models.Q(job__isnull=False, task__isnull=True)
+                    | models.Q(job__isnull=True, task__isnull=False)
+                ),
+                name="engine_prelabelreview_exactly_one_scope",
+            )
+        ]
+
+
 class InvalidLabel(ValueError):
     pass
 
