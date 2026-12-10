@@ -97,7 +97,12 @@ function JobActionsComponent(
                 .filter((frame: number) => Number.isInteger(frame));
 
             if (!frames.length) {
-                Modal.info({ title: 'Không có ảnh cần review' });
+                const autoShapes = Number(data.auto_shapes || 0);
+                Modal.info({
+                    title: autoShapes
+                        ? `Có ${autoShapes} prelabel nhưng không có box bất thường cần review`
+                        : 'Job chưa có prelabel annotations. Hãy tạo task kèm file JSON prelabel.',
+                });
                 return;
             }
 

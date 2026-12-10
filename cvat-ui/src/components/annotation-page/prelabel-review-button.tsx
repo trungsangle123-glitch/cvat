@@ -18,6 +18,8 @@ interface ReviewItem {
 
 interface ReviewResponse {
     frames: ReviewItem[];
+    review_count?: number;
+    auto_shapes?: number;
 }
 
 export default function PrelabelReviewButton(props: Props): JSX.Element {
@@ -42,7 +44,12 @@ export default function PrelabelReviewButton(props: Props): JSX.Element {
                 .filter((frame) => frame >= 0 && frame <= stopFrame);
 
             if (!frames.length) {
-                message.info('Không có ảnh nào cần review');
+                const autoShapes = data.auto_shapes ?? 0;
+                if (!autoShapes) {
+                    message.warning('Job chưa có prelabel annotations. Hãy tạo task kèm file JSON prelabel.');
+                } else {
+                    message.info(`Có ${autoShapes} prelabel nhưng không có box bất thường cần review.`);
+                }
                 return;
             }
 
