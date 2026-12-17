@@ -1,0 +1,96 @@
+name: Deploy CVAT
+
+on:
+  push:
+    branches:
+      - cvat
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-cvat-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CVAT_URL: http://129.221.131.93:8080
+  DEPLOY_PATH: /home/ubuntu/cvat
+
+jobs:
+  deploy:
+    name: Deploy CVAT to Oracle VM
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+        run: |
+          set -euo pipefail
+          : "${SSH_HOST:?Missing SSH_HOST secret}"
+          : "${SSH_PRIVATE_KEY:?Missing SSH_PRIVATE_KEY secret}"
+          PORT="${SSH_PORT:-22}"
+          if [[ ! "$PORT" =~ ^[0-9]{1,5}$ ]] || (( PORT < 1 || PORT > 65535 )); then
+            echo "::error::SSH_PORT must be a valid TCP port"
+            exit 1
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          echo "SSH_PORT=$PORT" >> "$GITHUB_ENV"
+
+      - name: Deploy branch cvat
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          : "${SSH_USER:?Missing SSH_USER secret}"
+          ssh -i ~/.ssh/deploy_key \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -p "$SSH_PORT" \
+            "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /home/ubuntu/cvat
+          git fetch origin cvat
+          git checkout cvat
+          git pull --ff-only origin cvat
+
+          # Build the pushed CVAT source, but run the same production Compose stack as the VM.
+          sudo docker compose -f docker-compose.yml -f docker-compose.dev.yml build cvat_server cvat_ui
+          sudo docker compose up -d --remove-orphans
+
+          echo 'Waiting for CVAT API...'
+          for attempt in $(seq 1 72); do
+            if curl -fsS --max-time 5 \
+              -H 'Host: 129.221.131.93' \
+              http://127.0.0.1:8080/api/server/about >/dev/null; then
+              echo 'CVAT API is healthy.'
+              exit 0
+            fi
+            sleep 5
+          done
+
+          echo 'CVAT did not become healthy. Compose status and logs:' >&2
+          sudo docker compose ps >&2 || true
+          sudo docker compose logs --tail=100 cvat_server cvat_ui traefik >&2 || true
+          exit 1
+          REMOTE
+
+      - name: Deployment summary
+        if: always()
+        run: |
+          {
+            echo '### CVAT deployment'
+            echo
+            echo '- Branch: `cvat`'
+            echo '- URL: ${{ env.CVAT_URL }}'
+            echo '- Result: `${{ job.status }}`'
+          } >> "$GITHUB_STEP_SUMMARY"

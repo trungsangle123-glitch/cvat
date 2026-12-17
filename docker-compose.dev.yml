@@ -43,6 +43,15 @@ services:
       - '9092:9092'
 
   cvat_worker_import:
+    build:
+      context: .
+      args:
+        http_proxy:
+        https_proxy:
+        socks_proxy:
+        CLAM_AV:
+        CVAT_DEBUG_ENABLED:
+        COVERAGE_PROCESS_START:
     environment:
       # For debugging, make sure to set 1 process
       # Due to the supervisord specifics, the extra processes will fail and

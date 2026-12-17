@@ -47,6 +47,7 @@ export interface CreateTaskData {
     files: Files;
     activeFileManagerTab: TabName;
     cloudStorageId: number | null;
+    prelabelFile: File | null;
 }
 
 export type TaskSelection = Pick<CreateTaskData, 'projectId' | 'files' | 'activeFileManagerTab' | 'cloudStorageId'>;
@@ -93,6 +94,7 @@ const defaultState: State = {
         cloudStorage: [],
     },
     activeFileManagerTab: 'local',
+    prelabelFile: null,
     multiTasks: [],
     uploadFileErrorMessages: {
         local: '',
@@ -320,9 +322,12 @@ class CreateTaskContent extends React.PureComponent<Props & RouteComponentProps,
         const { many } = this.props;
         const { files } = this.state;
 
+        const prelabelFile = uploadedFiles.find((file) => file.name.toLowerCase().endsWith('.json')) ?? null;
+        const mediaFiles = uploadedFiles.filter((file) => file !== prelabelFile);
+
         let uploadFileErrorMessage = '';
 
-        const excludedManifests = uploadedFiles.filter((x: File) => !x.name.endsWith('.jsonl'));
+        const excludedManifests = mediaFiles.filter((x: File) => !x.name.endsWith('.jsonl'));
         if (!many && excludedManifests.length > 1) {
             uploadFileErrorMessage = excludedManifests.every((it) => (
                 getFileContentType(it) === SupportedShareTypes.IMAGE
@@ -344,8 +349,9 @@ class CreateTaskContent extends React.PureComponent<Props & RouteComponentProps,
             this.setState({
                 files: {
                     ...files,
-                    local: uploadedFiles,
+                    local: mediaFiles,
                 },
+                prelabelFile,
             });
         }
     };
@@ -640,7 +646,7 @@ class CreateTaskContent extends React.PureComponent<Props & RouteComponentProps,
             projectId, activeFileManagerTab, cloudStorageId, files,
         } = selection;
         const {
-            subset, advanced, quality, labels,
+            subset, advanced, quality, labels, prelabelFile,
         } = this.state;
         const selectedFiles: (File | string)[] = files[activeFileManagerTab];
 
@@ -660,6 +666,7 @@ class CreateTaskContent extends React.PureComponent<Props & RouteComponentProps,
                 },
                 activeFileManagerTab,
                 cloudStorageId,
+                prelabelFile,
                 status: 'pending',
             }
             )),

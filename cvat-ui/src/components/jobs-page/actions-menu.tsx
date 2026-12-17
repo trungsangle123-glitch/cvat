@@ -95,6 +95,40 @@ function JobActionsComponent(
         dispatch(jobsActions.openDistributeJobsModal(jobsToAct));
     }, [jobsToAct]);
 
+    const onPrelabelReview = useCallback(async () => {
+        try {
+            const response = await fetch(`/api/jobs/${jobInstance.id}/prelabel-review/frames`, {
+                credentials: 'same-origin',
+            });
+            if (!response.ok) {
+                throw new Error('Không tải được danh sách ảnh cần review');
+            }
+            const data = await response.json();
+            const frames = (data.frames || [])
+                .map((item: { frame_index: number }) => item.frame_index)
+                .filter((frame: number) => Number.isInteger(frame));
+
+            if (!frames.length) {
+                const autoShapes = Number(data.auto_shapes || 0);
+                Modal.info({
+                    title: autoShapes
+                        ? `Có ${autoShapes} prelabel nhưng không có box bất thường cần review`
+                        : 'Job chưa có prelabel annotations. Hãy tạo task kèm file JSON prelabel.',
+                });
+                return;
+            }
+
+            window.location.assign(
+                `/tasks/${jobInstance.taskId}/jobs/${jobInstance.id}?prelabelReview=1&frame=${frames[0]}`,
+            );
+        } catch (error) {
+            Modal.error({
+                title: 'Lỗi lọc ảnh review',
+                content: error instanceof Error ? error.message : String(error),
+            });
+        }
+    }, [jobInstance]);
+
     const onMergeConsensusJob = useCallback(() => {
         Modal.confirm({
             title: 'The replica jobs will be merged',
@@ -234,6 +268,7 @@ function JobActionsComponent(
             onOpenBugTracker: jobInstance.bugTracker ? onOpenBugTracker : null,
             onImportAnnotations,
             onExportAnnotations,
+            onPrelabelReview,
             onMergeConsensusJob: jobInstance.replicasCount > 0 ? onMergeConsensusJob : null,
             onAddReplicas: jobsToAct.every((job) => job.type === JobType.ANNOTATION) ?
                 onAddReplicas : null,
